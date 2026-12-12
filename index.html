@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111317">
+<meta name="robots" content="noindex">
+<title>Painel dos canais</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone-192.png">
+<link rel="apple-touch-icon" href="icone-192.png">
+<style>
+  html,body{margin:0;height:100%;background:#111317;color:#e4e6ea;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .tela{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;text-align:center}
+  .logo{display:flex;gap:5px;align-items:flex-end;height:48px;margin-bottom:18px}
+  .logo i{display:block;width:11px;border-radius:2px}
+  h1{font-size:22px;font-weight:600;margin:0 0 4px}
+  .sub{color:#8f969f;font-size:14px;margin:0 0 28px}
+  form{width:100%;max-width:320px;display:flex;flex-direction:column;gap:12px}
+  input{background:#20242a;border:1px solid #2d333b;color:#e4e6ea;border-radius:12px;padding:14px 16px;font-size:16px;outline:none}
+  input:focus{border-color:#4a90e2}
+  button{background:#4a90e2;color:#fff;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;cursor:pointer}
+  .erro{color:#e0524f;font-size:14px;min-height:20px;margin:6px 0 0}
+  .carregando{color:#8f969f;font-size:14px}
+  .barra{width:180px;height:4px;background:#272c33;border-radius:9px;overflow:hidden;margin:16px auto 0}
+  .barra i{display:block;height:100%;width:40%;background:#4a90e2;border-radius:9px;animation:vai 1s ease-in-out infinite}
+  @keyframes vai{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="tela">
+  <div class="logo"><i style="height:22px;background:#4a90e2"></i><i style="height:36px;background:#e07a45"></i><i style="height:29px;background:#2fae8d"></i><i style="height:48px;background:#c48c22"></i></div>
+  <h1>Painel dos canais</h1>
+  <p class="sub">YouTube · TikTok · Instagram</p>
+  <form id="f" hidden>
+    <input id="senha" type="password" placeholder="Senha" autocomplete="current-password" autofocus>
+    <button>Entrar</button>
+    <p class="erro" id="erro"></p>
+  </form>
+  <div id="load"><div class="carregando" id="msg">Carregando os números…</div><div class="barra"><i></i></div></div>
+</div>
+<script>
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const CH = 'painel_chave_v1';
+const $ = id => document.getElementById(id);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).catch(()=>{});
+
+async function pacote(){
+  let p = null;
+  try{ const r = await fetch('dados.json?t=' + Date.now(), {cache:'no-store'}); if(r.ok) p = await r.json(); }catch(e){}
+  if(!p){ const c = await caches.match('dados.json'); if(c) p = await c.json(); }   // sem internet: a última versão
+  // números que acabaram de chegar do robô (o site às vezes leva um minuto para mostrar)
+  try{ const s = JSON.parse(sessionStorage.getItem('painel_pacote')||'null'); if(s && (!p || s.gerado > p.gerado)) p = s; }catch(e){}
+  if(!p) throw new Error('sem dados');
+  return p;
+}
+async function abre(p, chaveRaw){
+  const k = await crypto.subtle.importKey('raw', chaveRaw, 'AES-GCM', false, ['decrypt']);
+  const html = await crypto.subtle.decrypt({name:'AES-GCM', iv:b64(p.iv)}, k, b64(p.dados));
+  return new TextDecoder().decode(html);
+}
+const CAB = '<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#111317"><link rel="icon" href="icone-192.png"><link rel="apple-touch-icon" href="icone-192.png">';
+function mostra(html, p){
+  // o painel substitui esta página: leva junto a "ficha de app" para o Chrome deixar instalar
+  html = html.replace(/<head>/i, '<head>' + CAB + `<script>window.__GERADO=${p.gerado||0};<\/script>`);
+  html = html.replace(/<\/body>/i, '<script src="sync.js"><\/script></body>');
+  document.open(); document.write(html); document.close();
+}
+
+(async () => {
+  let p;
+  try{ p = await pacote(); }catch(e){ $('msg').textContent = 'Não consegui carregar. Confira a internet.'; return; }
+  const salva = localStorage.getItem(CH);
+  if(salva){
+    try{ const s = JSON.parse(salva); if(s.sal === p.sal){ mostra(await abre(p, b64(s.k)), p); return; } }catch(e){}
+  }
+  $('load').hidden = true; $('f').hidden = false; $('senha').focus();
+  $('f').onsubmit = async ev => {
+    ev.preventDefault(); $('erro').textContent = '';
+    $('f').hidden = true; $('load').hidden = false; $('msg').textContent = 'Abrindo…';
+    try{
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode($('senha').value), 'PBKDF2', false, ['deriveBits']);
+      const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:b64(p.sal), iterations:p.it}, base, 256));
+      const html = await abre(p, bits);
+      localStorage.setItem(CH, JSON.stringify({sal:p.sal, k:btoa(String.fromCharCode(...bits))}));
+      mostra(html, p);
+    }catch(e){
+      $('load').hidden = true; $('f').hidden = false; $('erro').textContent = 'Senha errada. Tente de novo.'; $('senha').select();
+    }
+  };
+})();
+</script>
+</body>
+</html>
